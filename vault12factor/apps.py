@@ -276,10 +276,8 @@ class VaultCredentialProvider:
 
         return credentials
 
-    def _get_or_update(self) -> Dict[str, str]:
-        """
-        :return: The cached credentials, or new ones if their lease is about to expire
-        """
+    def _current_credentials(self) -> Dict[str, str]:
+        # Returns the whole dict, so that callers get values from the same lease and never see an empty cache.
         if self._cache is None or self._updatetime is None or (self._updatetime - self._now()).total_seconds() < 10:
             # if we have less than 10 seconds in a lease ot no lease at all, we get new credentials
             _log.info("Vault DB credential lease has expired, refreshing %s" % self.secretpath)
@@ -289,20 +287,23 @@ class VaultCredentialProvider:
 
         return self._cache
 
+    def _get_or_update(self, key: str) -> str:
+        return self._current_credentials()[key]
+
     @property
     def username(self) -> str:
-        return self._get_or_update()["username"]
+        return self._get_or_update("username")
 
     @property
     def password(self) -> str:
-        return self._get_or_update()["password"]
+        return self._get_or_update("password")
 
     @property
     def credentials(self) -> Tuple[str, str]:
         """
         :return: ``(username, password)`` from the same lease, so a refresh can't happen between reading them
         """
-        credentials = self._get_or_update()
+        credentials = self._current_credentials()
         return credentials["username"], credentials["password"]
 
 
