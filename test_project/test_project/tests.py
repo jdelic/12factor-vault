@@ -1,14 +1,18 @@
 import os
 from typing import Any, Dict, List, Tuple
+from unittest.mock import patch
 
 import hvac
+import hvac.exceptions
+import requests
 from django.conf import settings
 from django.db import connection
 from django.test import SimpleTestCase
 from django_dbconn_retry import pre_reconnect
 from hvac.adapters import JSONAdapter
 
-from vault12factor import BaseVaultAuthenticator
+from vault12factor import BaseVaultAuthenticator, VaultAuth12Factor, VaultAuthentication, \
+    VaultCredentialProvider, VaultCredentialProviderException
 
 
 class VaultDatabaseConnectionTests(SimpleTestCase):
@@ -79,7 +83,7 @@ class AuthAdapterTests(SimpleTestCase):
     Checks the login requests that hvac sends to Vault, without a Vault server.
     """
     def login_request(self, auth: BaseVaultAuthenticator) -> Tuple[str, Any]:
-        requests = []  # type: List[Tuple[str, Any]]
+        requests: List[Tuple[str, Any]] = []
 
         class RecordingAdapter(JSONAdapter):
             def request(self, method: str, url: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -124,3 +128,46 @@ class AuthAdapterTests(SimpleTestCase):
 
         auth = BaseVaultAuthenticator.approle("role", "secret", mountpoint="custom")
         self.assertEqual(self.login_request(auth)[0], "/v1/auth/custom/login")
+
+    def test_rejects_missing_credentials(self) -> None:
+        with self.assertRaisesMessage(VaultCredentialProviderException, "No Vault credentials configured"):
+            BaseVaultAuthenticator().authenticated_client()
+
+    def test_reads_credentials_from_the_environment(self) -> None:
+        approle = {"VAULT_ROLEID": "role", "VAULT_SECRETID": "secret"}
+        cert = {"VAULT_SSLCERT": __file__, "VAULT_SSLKEY": __file__}
+        for env, authtype, credentials in [
+            ({"VAULT_TOKEN": "token", **approle, **cert}, "token", "token"),
+            ({**approle, **cert}, "approle", ("role", "secret")),
+            ({"VAULT_ROLEID": "role", **cert}, "ssl", (__file__, __file__)),
+        ]:
+            with self.subTest(authtype=authtype), patch.dict(os.environ, env, clear=True):
+                auth = VaultAuth12Factor.fromenv()
+                self.assertEqual((auth.authtype, auth.credentials), (authtype, credentials))
+                self.assertFalse(auth.unwrap_response)
+
+        with patch.dict(os.environ, {"VAULT_TOKEN": "token", "VAULT_UNWRAP": "true"}, clear=True):
+            self.assertTrue(VaultAuth12Factor.fromenv().unwrap_response)
+        with patch.dict(os.environ, {"VAULT_ROLEID": "role"}, clear=True):
+            self.assertRaises(VaultCredentialProviderException, VaultAuth12Factor.fromenv)
+
+
+class VaultCredentialProviderTests(SimpleTestCase):
+    def test_reports_unusable_answers(self) -> None:
+        for answer, message in [
+            (hvac.exceptions.InvalidPath(), "Vault has no credentials at path 'db/creds/typo'"),
+            ({"data": {"username": "alice"}}, "did not match expected structure"),
+            (requests.Response(), "did not match expected structure"),
+        ]:
+            class AnsweringAdapter(JSONAdapter):
+                def request(self, *args: Any, **kwargs: Any) -> Any:
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+
+            class Auth(VaultAuthentication):
+                def authenticated_client(self, *args: Any, **kwargs: Any) -> hvac.Client:
+                    return hvac.Client(token="token", adapter=AnsweringAdapter)
+
+            with self.subTest(message=message), self.assertRaisesMessage(VaultCredentialProviderException, message):
+                VaultCredentialProvider("http://vault", Auth(), "db/creds/typo").username

@@ -1,7 +1,7 @@
 import datetime
 import logging
 import os
-from typing import Dict, Tuple, Union, Any, TypeVar, Type
+from typing import Dict, Optional, Tuple, Union, Any, TypeVar, Type
 
 import hvac
 from django.apps.config import AppConfig
@@ -39,14 +39,14 @@ class BaseVaultAuthenticator(VaultAuthentication):
     Use one of the factory methods (`approle`, `token`, `ssl_client_cert`) to create an instance.
     """
     def __init__(self) -> None:
-        self.credentials = None  # type: Union[str, Tuple[str, str]]
-        self.authtype = None  # type: str
-        self.authmount = None  # type: str
+        self.credentials: Optional[Union[str, Tuple[str, Optional[str]]]] = None
+        self.authtype: Optional[str] = None
+        self.authmount: Optional[str] = None
         self.unwrap_response = False
         super().__init__()
 
     @classmethod
-    def approle(cls: Type[T], role_id: str, secret_id: str=None, mountpoint: str="approle") -> T:
+    def approle(cls: Type[T], role_id: str, secret_id: Optional[str]=None, mountpoint: str="approle") -> T:
         i = cls()
         i.credentials = (role_id, secret_id)
         i.authmount = mountpoint
@@ -106,11 +106,15 @@ class BaseVaultAuthenticator(VaultAuthentication):
 
     def authenticated_client(self, *args: Any, **kwargs: Any) -> hvac.Client:
         if self.authtype == "token":
-            cl = hvac.Client(token=self.credentials, *args, **kwargs)
+            kwargs["token"] = self.credentials
+            cl = hvac.Client(*args, **kwargs)
         elif self.authtype == "ssl":
             # hvac logs in with the client's certificate
-            cl = hvac.Client(cert=self.credentials, *args, **kwargs)
+            kwargs["cert"] = self.credentials
+            cl = hvac.Client(*args, **kwargs)
             cl.auth.cert.login(**self._mount("mount_point"))
+        elif self.authtype is None or self.credentials is None:
+            raise VaultCredentialProviderException("No Vault credentials configured")
         else:
             cl = hvac.Client(*args, **kwargs)
             try:
@@ -169,21 +173,23 @@ class VaultAuth12Factor(BaseVaultAuthenticator):
         """
         :return: Load configuration from the environment and return a configured instance
         """
-        i = None  # type: VaultAuth12Factor
-        if os.getenv("VAULT_TOKEN", None):
-            i = VaultAuth12Factor.token(os.getenv("VAULT_TOKEN"))
-        elif os.getenv("VAULT_ROLEID", None) and os.getenv("VAULT_SECRETID", None):
-            i = VaultAuth12Factor.approle(os.getenv("VAULT_ROLEID"), os.getenv("VAULT_SECRETID"))
-        elif os.getenv("VAULT_SSLCERT", None) and os.getenv("VAULT_SSLKEY", None):
-            i = VaultAuth12Factor.ssl_client_cert(os.getenv("VAULT_SSLCERT"), os.getenv("VAULT_SSLKEY"))
+        token = os.getenv("VAULT_TOKEN")
+        role_id, secret_id = os.getenv("VAULT_ROLEID"), os.getenv("VAULT_SECRETID")
+        certfile, keyfile = os.getenv("VAULT_SSLCERT"), os.getenv("VAULT_SSLKEY")
 
-        if i:
-            e = os.getenv("VAULT_UNWRAP", "False")
-            if e.lower() in ["true", "1", "yes"]:
-                i.unwrap_response = True
-            return i
+        if token:
+            i = VaultAuth12Factor.token(token)
+        elif role_id and secret_id:
+            i = VaultAuth12Factor.approle(role_id, secret_id)
+        elif certfile and keyfile:
+            i = VaultAuth12Factor.ssl_client_cert(certfile, keyfile)
+        else:
+            raise VaultCredentialProviderException("Unable to configure Vault authentication from the environment")
 
-        raise VaultCredentialProviderException("Unable to configure Vault authentication from the environment")
+        e = os.getenv("VAULT_UNWRAP", "False")
+        if e.lower() in ["true", "1", "yes"]:
+            i.unwrap_response = True
+        return i
 
 
 class VaultCredentialProvider:
@@ -216,7 +222,7 @@ class VaultCredentialProvider:
             }),
         }
     """
-    def __init__(self, vaulturl: str, vaultauth: VaultAuthentication, secretpath: str, pin_cacert: str=None,
+    def __init__(self, vaulturl: str, vaultauth: VaultAuthentication, secretpath: str, pin_cacert: Optional[str]=None,
                  ssl_verify: bool=False, debug_output: bool=False) -> None:
         self.vaulturl = vaulturl
         self._vaultauth = vaultauth
@@ -224,15 +230,15 @@ class VaultCredentialProvider:
         self.pin_cacert = pin_cacert
         self.ssl_verify = ssl_verify
         self.debug_output = debug_output
-        self._cache = None  # type: Dict[str, str]
-        self._leasetime = None  # type: datetime.datetime
-        self._updatetime = None  # type: datetime.datetime
-        self._lease_id = None  # type: str
+        self._cache: Optional[Dict[str, str]] = None
+        self._leasetime: Optional[datetime.datetime] = None
+        self._updatetime: Optional[datetime.datetime] = None
+        self._lease_id: Optional[str] = None
 
     def _now(self) -> datetime.datetime:
         return datetime.datetime.now()
 
-    def _refresh(self) -> None:
+    def _refresh(self) -> Dict[str, str]:
         vcl = self._vaultauth.authenticated_client(
             url=self.vaulturl,
             verify=self.pin_cacert if self.pin_cacert else self.ssl_verify
@@ -246,13 +252,18 @@ class VaultCredentialProvider:
                 (self.secretpath, str(e))
             ) from e
 
-        if "data" not in result or "username" not in result["data"] or "password" not in result["data"]:
+        if result is None:
+            raise VaultCredentialProviderException("Vault has no credentials at path '%s'" % self.secretpath)
+
+        if (not isinstance(result, dict) or "data" not in result or "username" not in result["data"] or
+                "password" not in result["data"]):
             raise VaultCredentialProviderException(
                 "Read dict from Vault path %s did not match expected structure (data->{username, password}): %s" %
                 (self.secretpath, str(result))
             )
 
-        self._cache = result["data"]
+        credentials: Dict[str, str] = result["data"]
+        self._cache = credentials
         self._lease_id = result["lease_id"]
         self._leasetime = self._now()
         self._updatetime = self._leasetime + datetime.timedelta(seconds=int(result["lease_duration"]))
@@ -260,17 +271,24 @@ class VaultCredentialProvider:
         _log.debug("Loaded new Vault DB credentials from %s:\nlease_id=%s\nleasetime=%s\nduration=%s\n"
                    "username=%s\npassword=%s",
                    self.secretpath,
-                   self._lease_id, str(self._leasetime), result["lease_duration"], self._cache["username"],
-                   self._cache["password"] if self.debug_output else "Password withheld, debug output is disabled")
+                   self._lease_id, str(self._leasetime), result["lease_duration"], credentials["username"],
+                   credentials["password"] if self.debug_output else "Password withheld, debug output is disabled")
+
+        return credentials
+
+    def _current_credentials(self) -> Dict[str, str]:
+        # Returns the whole dict, so that callers get values from the same lease and never see an empty cache.
+        if self._cache is None or self._updatetime is None or (self._updatetime - self._now()).total_seconds() < 10:
+            # if we have less than 10 seconds in a lease ot no lease at all, we get new credentials
+            _log.info("Vault DB credential lease has expired, refreshing %s" % self.secretpath)
+            credentials = self._refresh()
+            _log.info("refresh done (%s, %s)" % (self._lease_id, str(self._updatetime)))
+            return credentials
+
+        return self._cache
 
     def _get_or_update(self, key: str) -> str:
-        if self._cache is None or (self._updatetime - self._now()).total_seconds() < 10:
-            # if we have less than 10 seconds in a lease ot no lease at all, we get new credentials
-            _log.info("Vault DB credential lease has expired, refreshing for %s" % key)
-            self._refresh()
-            _log.info("refresh done (%s, %s)" % (self._lease_id, str(self._updatetime)))
-
-        return self._cache[key]
+        return self._current_credentials()[key]
 
     @property
     def username(self) -> str:
@@ -285,11 +303,11 @@ class VaultCredentialProvider:
         """
         :return: ``(username, password)`` from the same lease, so a refresh can't happen between reading them
         """
-        self._get_or_update("username")
-        return self._cache["username"], self._cache["password"]
+        credentials = self._current_credentials()
+        return credentials["username"], credentials["password"]
 
 
-class DjangoAutoRefreshDBCredentialsDict(dict):
+class DjangoAutoRefreshDBCredentialsDict(Dict[str, Any]):
     def __init__(self, provider: VaultCredentialProvider, *args: Any, **kwargs: Any) -> None:
         self._provider = provider
         super().__init__(*args, **kwargs)
@@ -306,7 +324,7 @@ class DjangoAutoRefreshDBCredentialsDict(dict):
             return self._current_credential(key)
         return super().__getitem__(key)
 
-    def get(self, key: str, default: Any = None) -> Any:
+    def get(self, key: Any, default: Any = None) -> Any:
         if key in ("USER", "PASSWORD"):
             return self._current_credential(key)
         return super().get(key, default)

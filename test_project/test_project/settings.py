@@ -18,7 +18,7 @@ INSTALLED_APPS = [
     "vault12factor",
 ]
 
-MIDDLEWARE = []  # type: list[str]
+MIDDLEWARE: list[str] = []
 ROOT_URLCONF = "test_project.urls"
 USE_TZ = True
 TEST_RUNNER = "test_project.runner.ExistingDatabaseTestRunner"

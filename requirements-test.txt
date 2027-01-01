@@ -1,5 +1,8 @@
 Django==6.1.4
 django-dbconn-retry==0.3.3
 django-postgresql-setrole==1.0.12
+django-stubs==6.1.4
 hvac==2.4.0
 psycopg[binary]==3.3.10
+ty==1.5.0
+types-hvac==2.4.0.20261102

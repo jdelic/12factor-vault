@@ -30,3 +30,13 @@ dependencies = [
 
 [tool.setuptools]
 packages = ["vault12factor"]
+
+[tool.setuptools.package-data]
+vault12factor = ["py.typed"]
+
+[tool.ty.environment]
+root = [".", "test_project"]
+
+[tool.ty.rules]
+# off by default
+possibly-unresolved-reference = "error"
