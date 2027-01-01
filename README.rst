@@ -26,12 +26,15 @@ Environment Variable          Vault auth backend         Direct configuration
                                                          BaseVaultAuthenticator
 ============================  =========================  ======================
 VAULT_TOKEN                   Token authentication       token(str)
-VAULT_APPID, VAULT_USERID     App-id authenticaion       app_id(str, str)
 VAULT_ROLEID, VAULT_SECRETID  Approle authentication     approle(str, str, str,
                                                          bool)
 VAULT_SSLCERT, VAULT_SSLKEY   SSL Client authentication  ssl_client_cert(str,
                                                          str)
 ============================  =========================  ======================
+
+hvac only logs in with an SSL client certificate if it can verify Vault's own
+certificate. So pass ``ssl_verify=True`` or the path of a CA certificate as
+``pin_cacert`` to ``VaultCredentialProvider``.
 
 The Django example below uses the following environment variables:
 
