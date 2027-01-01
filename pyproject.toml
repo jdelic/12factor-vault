@@ -24,7 +24,7 @@ classifiers = [
 ]
 urls = { Homepage = "https://github.com/jdelic/12factor-vault/" }
 dependencies = [
-  "hvac>=0.3.0",  # require at least 0.3.0 because it supports approle authentication
+  "hvac>=1.0.0",  # the oldest version that the authentication methods are tested with
   "django_dbconn_retry>=0.1.5",  # require at least 0.1.5 for changed signal parameters
 ]
 

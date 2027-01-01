@@ -104,6 +104,7 @@ class AuthAdapterTests(SimpleTestCase):
              "/v1/auth/oidc/login", {"role": "web", "jwt": "ey.x.y"}),
             (BaseVaultAuthenticator.role_and_jwt("web", "ey.x.y", authtype="kubernetes"),
              "/v1/auth/kubernetes/login", {"role": "web", "jwt": "ey.x.y"}),
+            (BaseVaultAuthenticator.ssl_client_cert(__file__, __file__), "/v1/auth/cert/login", {}),
             (BaseVaultAuthenticator.approle("role", "secret"),
              "/v1/auth/approle/login", {"role_id": "role", "secret_id": "secret"}),
         ]:
@@ -115,6 +116,7 @@ class AuthAdapterTests(SimpleTestCase):
             (BaseVaultAuthenticator.token("ghp_123456", authtype="github"), "/v1/auth/custom/login"),
             (BaseVaultAuthenticator.username_and_password("alice", "secret"), "/v1/auth/custom/login/alice"),
             (BaseVaultAuthenticator.role_and_jwt("web", "ey.x.y"), "/v1/auth/custom/login"),
+            (BaseVaultAuthenticator.ssl_client_cert(__file__, __file__), "/v1/auth/custom/login"),
         ]:
             with self.subTest(authtype=auth.authtype):
                 auth.authmount = "custom"

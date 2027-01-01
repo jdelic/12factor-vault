@@ -36,7 +36,7 @@ T = TypeVar('T', bound='BaseVaultAuthenticator')
 
 class BaseVaultAuthenticator(VaultAuthentication):
     """
-    Use one of the factory methods (`app_id`, `token`, `ssl_client_cert`) to create an instance.
+    Use one of the factory methods (`approle`, `token`, `ssl_client_cert`) to create an instance.
     """
     def __init__(self) -> None:
         self.credentials = None  # type: Union[str, Tuple[str, str]]
@@ -44,13 +44,6 @@ class BaseVaultAuthenticator(VaultAuthentication):
         self.authmount = None  # type: str
         self.unwrap_response = False
         super().__init__()
-
-    @classmethod
-    def app_id(cls: Type[T], app_id: str, user_id: str) -> T:
-        i = cls()
-        i.credentials = (app_id, user_id)
-        i.authtype = "app-id"
-        return i
 
     @classmethod
     def approle(cls: Type[T], role_id: str, secret_id: str=None, mountpoint: str="approle") -> T:
@@ -105,15 +98,19 @@ class BaseVaultAuthenticator(VaultAuthentication):
         i.authtype = authtype
         return i
 
+    def _mount(self, parameter: str) -> Dict[str, str]:
+        """
+        :return: Arguments for hvac's login methods. Without a mount point, hvac uses the adapter's default.
+        """
+        return {parameter: self.authmount} if self.authmount is not None else {}
+
     def authenticated_client(self, *args: Any, **kwargs: Any) -> hvac.Client:
         if self.authtype == "token":
             cl = hvac.Client(token=self.credentials, *args, **kwargs)
-        elif self.authtype == "app-id":
-            cl = hvac.Client(*args, **kwargs)
-            cl.auth_app_id(*self.credentials)
         elif self.authtype == "ssl":
+            # hvac logs in with the client's certificate
             cl = hvac.Client(cert=self.credentials, *args, **kwargs)
-            cl.auth.tls.login()
+            cl.auth.cert.login(**self._mount("mount_point"))
         else:
             cl = hvac.Client(*args, **kwargs)
             try:
@@ -129,9 +126,7 @@ class BaseVaultAuthenticator(VaultAuthentication):
 
             # token() stores a single string
             credentials = (self.credentials,) if isinstance(self.credentials, str) else self.credentials
-            # without a mount point, hvac uses the adapter's default
-            mount = {mount_parameter: self.authmount} if self.authmount is not None else {}
-            login(*credentials, **mount)
+            login(*credentials, **self._mount(mount_parameter))
 
         if not cl.is_authenticated():
             raise VaultCredentialProviderException("Unable to authenticate Vault client using provided credentials "
@@ -147,7 +142,6 @@ class VaultAuth12Factor(BaseVaultAuthenticator):
     Environment Variable          Vault auth backend         Direct configuration static method
     ============================  =========================  ==================================
     VAULT_TOKEN                   Token authentication       token(str)
-    VAULT_APPID, VAULT_USERID     App-id authenticaion       app_id(str, str)
     VAULT_ROLEID, VAULT_SECRETID  Approle authentication     approle(str, str, str, bool)
     VAULT_SSLCERT, VAULT_SSLKEY   SSL Client authentication  ssl_client_cert(str, str)
     ============================  =========================  ==================================
@@ -164,7 +158,6 @@ class VaultAuth12Factor(BaseVaultAuthenticator):
         :return: True if enough information is available in the environment to authenticate to Vault
         """
         if (os.getenv("VAULT_TOKEN", None) or
-                (os.getenv("VAULT_APPID", None) and os.getenv("VAULT_USERID", None)) or
                 (os.getenv("VAULT_SSLCERT", None) and os.getenv("VAULT_SSLKEY", None)) or
                 (os.getenv("VAULT_ROLEID", None) and os.getenv("VAULT_SECRETID", None))):
             return True
@@ -179,8 +172,6 @@ class VaultAuth12Factor(BaseVaultAuthenticator):
         i = None  # type: VaultAuth12Factor
         if os.getenv("VAULT_TOKEN", None):
             i = VaultAuth12Factor.token(os.getenv("VAULT_TOKEN"))
-        elif os.getenv("VAULT_APPID", None) and os.getenv("VAULT_USERID", None):
-            i = VaultAuth12Factor.app_id(os.getenv("VAULT_APPID"), os.getenv("VAULT_USERID"))
         elif os.getenv("VAULT_ROLEID", None) and os.getenv("VAULT_SECRETID", None):
             i = VaultAuth12Factor.approle(os.getenv("VAULT_ROLEID"), os.getenv("VAULT_SECRETID"))
         elif os.getenv("VAULT_SSLCERT", None) and os.getenv("VAULT_SSLKEY", None):
