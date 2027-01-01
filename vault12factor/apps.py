@@ -121,7 +121,17 @@ class BaseVaultAuthenticator(VaultAuthentication):
             except AttributeError:
                 raise VaultCredentialProviderException("unknown auth method %s" % self.authtype)
 
-            auth_adapter.login(*self.credentials, mount_point=self.authmount)
+            # hvac's JWT and OIDC adapters name their login method and its mount point parameter differently
+            if self.authtype in ("jwt", "oidc"):
+                login, mount_parameter = auth_adapter.jwt_login, "path"
+            else:
+                login, mount_parameter = auth_adapter.login, "mount_point"
+
+            # token() stores a single string
+            credentials = (self.credentials,) if isinstance(self.credentials, str) else self.credentials
+            # without a mount point, hvac uses the adapter's default
+            mount = {mount_parameter: self.authmount} if self.authmount is not None else {}
+            login(*credentials, **mount)
 
         if not cl.is_authenticated():
             raise VaultCredentialProviderException("Unable to authenticate Vault client using provided credentials "

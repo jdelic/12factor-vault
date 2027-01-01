@@ -1,11 +1,14 @@
 import os
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 import hvac
 from django.conf import settings
 from django.db import connection
 from django.test import SimpleTestCase
 from django_dbconn_retry import pre_reconnect
+from hvac.adapters import JSONAdapter
+
+from vault12factor import BaseVaultAuthenticator
 
 
 class VaultDatabaseConnectionTests(SimpleTestCase):
@@ -69,3 +72,53 @@ class VaultDatabaseConnectionTests(SimpleTestCase):
 
         self.assertNotEqual(new_user, old_user)
         self.assertEqual(failed_attempts, [])
+
+
+class AuthAdapterTests(SimpleTestCase):
+    """
+    Checks the login requests that hvac sends to Vault, without a Vault server.
+    """
+    def login_request(self, auth: BaseVaultAuthenticator) -> Tuple[str, Any]:
+        requests = []  # type: List[Tuple[str, Any]]
+
+        class RecordingAdapter(JSONAdapter):
+            def request(self, method: str, url: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+                requests.append((url, kwargs.get("json")))
+                return {"auth": {"client_token": "vault-token"}}
+
+        client = auth.authenticated_client(adapter=RecordingAdapter)
+        self.assertEqual(client.token, "vault-token")
+        return requests[0]
+
+    def test_logs_in_at_the_default_mount_point(self) -> None:
+        for auth, url, body in [
+            (BaseVaultAuthenticator.token("ghp_123456", authtype="github"),
+             "/v1/auth/github/login", {"token": "ghp_123456"}),
+            (BaseVaultAuthenticator.username_and_password("alice", "secret"),
+             "/v1/auth/ldap/login/alice", {"password": "secret"}),
+            (BaseVaultAuthenticator.username_and_password("alice", "secret", authtype="userpass"),
+             "/v1/auth/userpass/login/alice", {"password": "secret"}),
+            (BaseVaultAuthenticator.role_and_jwt("web", "ey.x.y"),
+             "/v1/auth/jwt/login", {"role": "web", "jwt": "ey.x.y"}),
+            (BaseVaultAuthenticator.role_and_jwt("web", "ey.x.y", authtype="oidc"),
+             "/v1/auth/oidc/login", {"role": "web", "jwt": "ey.x.y"}),
+            (BaseVaultAuthenticator.role_and_jwt("web", "ey.x.y", authtype="kubernetes"),
+             "/v1/auth/kubernetes/login", {"role": "web", "jwt": "ey.x.y"}),
+            (BaseVaultAuthenticator.approle("role", "secret"),
+             "/v1/auth/approle/login", {"role_id": "role", "secret_id": "secret"}),
+        ]:
+            with self.subTest(authtype=auth.authtype):
+                self.assertEqual(self.login_request(auth), (url, body))
+
+    def test_logs_in_at_a_custom_mount_point(self) -> None:
+        for auth, url in [
+            (BaseVaultAuthenticator.token("ghp_123456", authtype="github"), "/v1/auth/custom/login"),
+            (BaseVaultAuthenticator.username_and_password("alice", "secret"), "/v1/auth/custom/login/alice"),
+            (BaseVaultAuthenticator.role_and_jwt("web", "ey.x.y"), "/v1/auth/custom/login"),
+        ]:
+            with self.subTest(authtype=auth.authtype):
+                auth.authmount = "custom"
+                self.assertEqual(self.login_request(auth)[0], url)
+
+        auth = BaseVaultAuthenticator.approle("role", "secret", mountpoint="custom")
+        self.assertEqual(self.login_request(auth)[0], "/v1/auth/custom/login")
