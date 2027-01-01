@@ -143,6 +143,8 @@ start a Vault dev server and run, as a PostgreSQL superuser, the SQL in
     cd test_project
     python manage.py test
 
+Check the types with ``ty check`` in the root directory of the repository.
+
 ``.ci/configure_vault.sh`` and the tests use ``DATABASE_HOST`` and
 ``DATABASE_PORT`` (default ``127.0.0.1:5432``) to find PostgreSQL. Don't set
 ``VAULT_TOKEN``, because the test project must authenticate using AppRole.
