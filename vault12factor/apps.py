@@ -255,14 +255,18 @@ class VaultCredentialProvider:
         if result is None:
             raise VaultCredentialProviderException("Vault has no credentials at path '%s'" % self.secretpath)
 
-        if (not isinstance(result, dict) or "data" not in result or "username" not in result["data"] or
-                "password" not in result["data"]):
+        credentials = result.get("data") if isinstance(result, dict) else None
+        if (not isinstance(result, dict) or not isinstance(credentials, dict) or "username" not in credentials or
+                "password" not in credentials):
+            if self.debug_output:
+                _log.debug("Unexpected answer from Vault path %s: %s", self.secretpath, result)
+            # the answer can contain secrets, so the exception only names its fields
+            fields = ", ".join(sorted(credentials)) if isinstance(credentials, dict) else "no data"
             raise VaultCredentialProviderException(
-                "Read dict from Vault path %s did not match expected structure (data->{username, password}): %s" %
-                (self.secretpath, str(result))
+                "Answer from Vault path %s did not match expected structure (data->{username, password}). It has: %s" %
+                (self.secretpath, fields)
             )
 
-        credentials: Dict[str, str] = result["data"]
         self._cache = credentials
         self._lease_id = result["lease_id"]
         self._leasetime = self._now()
