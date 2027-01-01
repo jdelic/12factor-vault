@@ -153,21 +153,37 @@ class AuthAdapterTests(SimpleTestCase):
 
 
 class VaultCredentialProviderTests(SimpleTestCase):
+    def provider(self, answer: Any, debug_output: bool = False) -> VaultCredentialProvider:
+        class AnsweringAdapter(JSONAdapter):
+            def request(self, *args: Any, **kwargs: Any) -> Any:
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        class Auth(VaultAuthentication):
+            def authenticated_client(self, *args: Any, **kwargs: Any) -> hvac.Client:
+                return hvac.Client(token="token", adapter=AnsweringAdapter)
+
+        return VaultCredentialProvider("http://vault", Auth(), "db/creds/typo", debug_output=debug_output)
+
     def test_reports_unusable_answers(self) -> None:
         for answer, message in [
             (hvac.exceptions.InvalidPath(), "Vault has no credentials at path 'db/creds/typo'"),
-            ({"data": {"username": "alice"}}, "did not match expected structure"),
-            (requests.Response(), "did not match expected structure"),
+            ({"data": {"username": "alice", "pass": "x"}}, "It has: pass, username"),
+            ({"data": None}, "It has: no data"),
+            ({}, "It has: no data"),
+            (requests.Response(), "It has: no data"),
         ]:
-            class AnsweringAdapter(JSONAdapter):
-                def request(self, *args: Any, **kwargs: Any) -> Any:
-                    if isinstance(answer, Exception):
-                        raise answer
-                    return answer
+            with self.subTest(answer=answer), self.assertRaisesMessage(VaultCredentialProviderException, message):
+                self.provider(answer).username
 
-            class Auth(VaultAuthentication):
-                def authenticated_client(self, *args: Any, **kwargs: Any) -> hvac.Client:
-                    return hvac.Client(token="token", adapter=AnsweringAdapter)
-
-            with self.subTest(message=message), self.assertRaisesMessage(VaultCredentialProviderException, message):
-                VaultCredentialProvider("http://vault", Auth(), "db/creds/typo").username
+    def test_only_debug_output_contains_unexpected_answers(self) -> None:
+        # what the key-value store (version 2) returns
+        answer = {"data": {"data": {"username": "alice", "password": "hunter2"}, "metadata": {"version": 1}}}
+        for debug_output in [False, True]:
+            with self.subTest(debug_output=debug_output), self.assertLogs("vault12factor", "DEBUG") as logs:
+                with self.assertRaises(VaultCredentialProviderException) as raised:
+                    self.provider(answer, debug_output).username
+                self.assertIn("It has: data, metadata", str(raised.exception))
+                self.assertNotIn("hunter2", str(raised.exception))
+                self.assertEqual(debug_output, "hunter2" in "".join(logs.output))
